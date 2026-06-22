@@ -82,10 +82,9 @@ async function generateWithGemini(rawInput) {
     contents: [
       {
         role: 'user',
-        parts: [{ text: `Ideia bruta do usuário (pesquise tendências recentes se necessário para contextualizar):\n"${rawInput}"` }]
+        parts: [{ text: `Ideia bruta do usuário:\n"${rawInput}"` }]
       }
-    ],
-    tools: [{ googleSearch: {} }]
+    ]
   });
 
   const responseText = result.response.text();
