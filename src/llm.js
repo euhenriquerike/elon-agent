@@ -78,17 +78,37 @@ async function generateWithGemini(rawInput) {
     }
   });
 
-  const result = await model.generateContent({
-    contents: [
-      {
-        role: 'user',
-        parts: [{ text: `Ideia bruta do usuário:\n"${rawInput}"` }]
-      }
-    ]
-  });
+  let lastError = null;
+  const maxRetries = 3;
 
-  const responseText = result.response.text();
-  return JSON.parse(responseText);
+  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    try {
+      console.log(`[LLM] Chamando Gemini (tentativa ${attempt}/${maxRetries})...`);
+      const result = await model.generateContent({
+        contents: [
+          {
+            role: 'user',
+            parts: [{ text: `Ideia bruta do usuário:\n"${rawInput}"` }]
+          }
+        ]
+      });
+
+      const responseText = result.response.text();
+      return JSON.parse(responseText);
+    } catch (error) {
+      console.warn(`[LLM] Tentativa ${attempt} falhou com erro: ${error.message}`);
+      lastError = error;
+      
+      // Se for um erro de 503, espera e tenta novamente
+      if (attempt < maxRetries) {
+        const delay = attempt * 1500; // 1.5s, 3s
+        console.log(`[LLM] Aguardando ${delay}ms antes da próxima tentativa...`);
+        await new Promise(resolve => setTimeout(resolve, delay));
+      }
+    }
+  }
+
+  throw lastError;
 }
 
 /**
