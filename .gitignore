@@ -17,8 +17,9 @@ venv/
 pip-log.txt
 pip-delete-this-directory.txt
 
-# Local Database
+# Local Database and Temporary Files
 db.json
+temp/
 
 # Local Environment Variables
 .env
