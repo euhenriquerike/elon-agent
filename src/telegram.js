@@ -1,10 +1,15 @@
 import TelegramBot from 'node-telegram-bot-api';
+import fs from 'fs/promises';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import config from './config.js';
 import db from './db.js';
 import { generateDrafts } from './llm.js';
-import { generateUgcImage } from './image.js';
-import { publishToTwitter } from './twitter.js';
 import { publishToLinkedIn } from './linkedin.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const TEMP_DIR = path.join(__dirname, '..', 'temp');
 
 let bot = null;
 
@@ -26,7 +31,7 @@ export function initTelegramBot() {
     if (!config.telegram.adminChatId) {
       await bot.sendMessage(
         chatId,
-        `👋 Olá! Eu sou o **ELON**, seu agente de conteúdo inteligente.\n\n` +
+        `👋 Olá! Eu sou o **ELON**, seu agente de conteúdo inteligente para o LinkedIn.\n\n` +
         `Para garantir a segurança, você precisa configurar seu Chat ID nas variáveis de ambiente.\n` +
         `Seu Chat ID atual é: \`${chatId}\`\n\n` +
         `Adicione a seguinte linha ao seu arquivo \`.env\`:\n` +
@@ -50,23 +55,68 @@ export function initTelegramBot() {
     await bot.sendMessage(
       chatId,
       `🚀 **Bem-vindo ao ELON!**\n\n` +
-      `Eu sou o seu agente de conteúdo autônomo.\n` +
-      `Envie-me qualquer ideia de postagem (ideia bruta, insights de voz ou notícias) e eu cuidarei do resto: ` +
-      `pesquisa, rascunhos virais para o X/LinkedIn e geração de imagem UGC fotorrealista.`,
+      `Eu sou o seu agente de conteúdo autônomo para o LinkedIn.\n` +
+      `Envie-me qualquer ideia de postagem (ideia bruta ou insights). Eu criarei o rascunho otimizado em minutos.\n\n` +
+      `📸 **Imagens:** Se quiser anexar uma imagem à postagem, basta enviar a foto aqui no chat! Ela será salva automaticamente e anexada ao post final.`,
       { parse_mode: 'Markdown' }
     );
   });
 
-  // Handler para mensagens normais
+  // Handler especial para recebimento de fotos/imagens
+  bot.on('photo', async (msg) => {
+    const chatId = msg.chat.id;
+    const isAuthorized = String(chatId) === config.telegram.adminChatId;
+
+    if (!isAuthorized) return;
+
+    try {
+      const session = await db.getSession(chatId);
+      
+      // Pega a foto de maior resolução enviada
+      const photoArray = msg.photo;
+      const bestPhoto = photoArray[photoArray.length - 1];
+      const fileId = bestPhoto.file_id;
+
+      await bot.sendMessage(chatId, '📥 Recebendo imagem e salvando localmente...');
+
+      // Garante que o diretório temporário exista
+      await fs.mkdir(TEMP_DIR, { recursive: true });
+
+      // Faz o download usando a API nativa do TelegramBot
+      const localPath = await bot.downloadFile(fileId, TEMP_DIR);
+      
+      // Atualiza a sessão com o caminho da imagem salva
+      session.imagePath = localPath;
+      await db.saveSession(chatId, session);
+
+      await bot.sendMessage(
+        chatId,
+        `📸 **Imagem salva com sucesso!**\n` +
+        `Caminho: \`${path.basename(localPath)}\`\n\n` +
+        `Esta imagem será anexada quando você clicar para postar no LinkedIn.`,
+        { parse_mode: 'Markdown' }
+      );
+
+      // Se já houver um rascunho de texto ativo, exibe o menu novamente atualizado
+      if (session.draftLinkedIn) {
+        await sendDraftMenu(chatId, session);
+      }
+    } catch (error) {
+      console.error('[TELEGRAM] Erro ao baixar foto:', error);
+      await bot.sendMessage(chatId, `❌ Erro ao salvar imagem: ${error.message}`);
+    }
+  });
+
+  // Handler para mensagens normais (texto)
   bot.on('message', async (msg) => {
-    // Ignora comandos
+    // Ignora comandos e fotos (que têm handler específico)
     if (msg.text && msg.text.startsWith('/')) return;
+    if (msg.photo) return;
 
     const chatId = msg.chat.id;
     const isAuthorized = String(chatId) === config.telegram.adminChatId;
 
     if (!isAuthorized) {
-      // Ignora silenciosamente ou notifica se a configuração estiver pendente
       if (!config.telegram.adminChatId) {
         bot.sendMessage(chatId, `Por favor, configure o \`TELEGRAM_ADMIN_CHAT_ID=${chatId}\` no seu \`.env\`.`, { parse_mode: 'Markdown' });
       }
@@ -74,16 +124,6 @@ export function initTelegramBot() {
     }
 
     const session = await db.getSession(chatId);
-
-    // Se o bot estiver aguardando edição de texto para o X
-    if (session.state === 'waiting_edit_x') {
-      session.draftX = msg.text;
-      session.state = 'draft_created';
-      await db.saveSession(chatId, session);
-      await bot.sendMessage(chatId, `✅ Rascunho do X atualizado com sucesso!`);
-      await sendDraftMenu(chatId, session);
-      return;
-    }
 
     // Se o bot estiver aguardando edição de texto para o LinkedIn
     if (session.state === 'waiting_edit_linkedin') {
@@ -97,41 +137,25 @@ export function initTelegramBot() {
 
     // Caso contrário, trata como uma nova ideia bruta
     const idea = msg.text;
-    if (!idea) {
-      await bot.sendMessage(chatId, 'Por favor, envie-me uma mensagem de texto com sua ideia.');
-      return;
-    }
+    if (!idea) return;
 
     session.state = 'generating';
     session.rawInput = idea;
     await db.saveSession(chatId, session);
 
-    const loadingMsg = await bot.sendMessage(chatId, '⚡ *ELON está processando...*\n\n1. Gerando posts virais para X e LinkedIn...\n2. Criando imagem fotorrealista estilo UGC...', { parse_mode: 'Markdown' });
+    const loadingMsg = await bot.sendMessage(chatId, '⚡ *ELON está processando...*\n\n1. Analisando tópicos virais e gerando rascunho do LinkedIn...', { parse_mode: 'Markdown' });
 
     try {
-      // 1. Gera os rascunhos de texto usando LLM (OpenAI ou Gemini)
+      // 1. Gera o rascunho de texto usando LLM (OpenAI ou Gemini)
       const drafts = await generateDrafts(idea);
-      session.draftX = drafts.draftX;
       session.draftLinkedIn = drafts.draftLinkedIn;
-
-      // 2. Gera a imagem realista UGC usando DALL-E 3
-      // Usamos o rascunho do LinkedIn (geralmente mais completo) para guiar o DALL-E 3
-      const imageResult = await generateUgcImage(drafts.draftLinkedIn);
-      session.imageUrl = imageResult.imageUrl;
-      session.imagePath = imageResult.localPath;
-
       session.state = 'draft_created';
       session.createdAt = new Date().toISOString();
+      
       await db.saveSession(chatId, session);
 
-      // Apaga mensagem de carregamento e envia a imagem gerada
+      // Apaga mensagem de carregamento
       await bot.deleteMessage(chatId, loadingMsg.message_id).catch(() => {});
-      
-      // Envia a imagem UGC
-      await bot.sendPhoto(chatId, session.imagePath, {
-        caption: '📸 **Imagem UGC gerada pelo DALL-E 3 (iPhone 15 Pro, luz natural)**',
-        parse_mode: 'Markdown'
-      });
 
       // Envia o menu com os rascunhos e botões
       await sendDraftMenu(chatId, session);
@@ -163,64 +187,15 @@ export function initTelegramBot() {
     await bot.answerCallbackQuery(callbackQuery.id);
 
     try {
-      if (action === 'post_x') {
-        await bot.sendMessage(chatId, '🐦 Publicando no X (Twitter)...');
-        await publishToTwitter(session.draftX, session.imagePath);
-        await bot.sendMessage(chatId, '🎉 *Postado com sucesso no X (Twitter)!*', { parse_mode: 'Markdown' });
-      } 
-      
-      else if (action === 'post_linkedin') {
+      if (action === 'post_linkedin') {
         await bot.sendMessage(chatId, '💼 Publicando no LinkedIn...');
-        await publishToLinkedIn(session.draftLinkedIn, session.imagePath);
-        await bot.sendMessage(chatId, '🎉 *Postado com sucesso no LinkedIn!*', { parse_mode: 'Markdown' });
-      } 
-      
-      else if (action === 'post_both') {
-        await bot.sendMessage(chatId, '🚀 Publicando no X e no LinkedIn...');
         
-        let xSuccess = false;
-        let linkedinSuccess = false;
+        // Verifica se há imagem local anexada
+        const hasImage = session.imagePath && await fs.access(session.imagePath).then(() => true).catch(() => false);
+        const imageToPost = hasImage ? session.imagePath : '';
 
-        try {
-          await publishToTwitter(session.draftX, session.imagePath);
-          xSuccess = true;
-        } catch (err) {
-          await bot.sendMessage(chatId, `❌ Erro no X (Twitter): ${err.message}`);
-        }
-
-        try {
-          await publishToLinkedIn(session.draftLinkedIn, session.imagePath);
-          linkedinSuccess = true;
-        } catch (err) {
-          await bot.sendMessage(chatId, `❌ Erro no LinkedIn: ${err.message}`);
-        }
-
-        if (xSuccess && linkedinSuccess) {
-          await bot.sendMessage(chatId, '🚀 *Publicado com sucesso em AMBAS as redes!*', { parse_mode: 'Markdown' });
-        } else if (xSuccess || linkedinSuccess) {
-          await bot.sendMessage(chatId, '⚠️ Publicação realizada parcialmente. Verifique as mensagens de erro acima.');
-        }
-      } 
-      
-      else if (action === 'regen_image') {
-        const loadingMsg = await bot.sendMessage(chatId, '🔄 Regerando imagem UGC com DALL-E 3...');
-        const imageResult = await generateUgcImage(session.draftLinkedIn);
-        session.imageUrl = imageResult.imageUrl;
-        session.imagePath = imageResult.localPath;
-        await db.saveSession(chatId, session);
-
-        await bot.deleteMessage(chatId, loadingMsg.message_id).catch(() => {});
-        await bot.sendPhoto(chatId, session.imagePath, {
-          caption: '📸 **Nova Imagem UGC gerada!**',
-          parse_mode: 'Markdown'
-        });
-        await sendDraftMenu(chatId, session);
-      } 
-      
-      else if (action === 'edit_x') {
-        session.state = 'waiting_edit_x';
-        await db.saveSession(chatId, session);
-        await bot.sendMessage(chatId, `✍️ **Envie o novo texto para o X (Twitter):**\n_(all-lowercase, max 280 caracteres)_`, { parse_mode: 'Markdown' });
+        const postId = await publishToLinkedIn(session.draftLinkedIn, imageToPost);
+        await bot.sendMessage(chatId, `🎉 *Postado com sucesso no LinkedIn!*\nURN: \`${postId}\``, { parse_mode: 'Markdown' });
       } 
       
       else if (action === 'edit_linkedin') {
@@ -230,19 +205,23 @@ export function initTelegramBot() {
       } 
       
       else if (action === 'discard') {
+        // Limpa o arquivo de imagem física se houver
+        if (session.imagePath) {
+          await fs.unlink(session.imagePath).catch(() => {});
+        }
+
         await db.addToHistory({
           rawInput: session.rawInput,
-          draftX: session.draftX,
           draftLinkedIn: session.draftLinkedIn,
           status: 'discarded'
         });
         await db.clearSession(chatId);
-        await bot.sendMessage(chatId, '🗑️ Rascunho e sessão descartados. Pronto para a próxima ideia!');
+        await bot.sendMessage(chatId, '🗑️ Rascunho, imagem e sessão descartados. Pronto para a próxima ideia!');
       }
 
     } catch (error) {
       console.error(`[TELEGRAM] Erro na ação ${action}:`, error);
-      await bot.sendMessage(chatId, `❌ *Falha na ação:* \`${action}\`\n\nErro: ${error.message}`, { parse_mode: 'Markdown' });
+      await bot.sendMessage(chatId, `❌ *Falha ao publicar:* \n\nErro: ${error.message}`, { parse_mode: 'Markdown' });
     }
   });
 }
@@ -251,32 +230,23 @@ export function initTelegramBot() {
  * Envia o menu principal com os rascunhos de posts e botões inline
  */
 async function sendDraftMenu(chatId, session) {
+  const hasImage = session.imagePath ? 'Sim ✅' : 'Não ❌ (envie uma foto no chat para anexar)';
+
   const text = 
-    `✍️ **RASCUNHOS GERADOS PELO ELON**\n\n` +
-    `🐦 **X / TWITTER (com imagem):**\n` +
-    `\`\`\`\n` +
-    `${session.draftX}\n` +
-    `\`\`\`\n\n` +
-    `💼 **LINKEDIN (com imagem):**\n` +
+    `✍️ **RASCUNHO GERADO PELO ELON**\n\n` +
+    `💼 **LINKEDIN:**\n` +
     `\`\`\`\n` +
     `${session.draftLinkedIn}\n` +
-    `\`\`\``;
+    `\`\`\`\n` +
+    `📸 **Imagem Anexada:** ${hasImage}`;
 
   const keyboard = {
     inline_keyboard: [
       [
-        { text: '🐦 Postar no X', callback_data: 'post_x' },
         { text: '💼 Postar no LinkedIn', callback_data: 'post_linkedin' }
       ],
       [
-        { text: '🚀 Postar em Ambos', callback_data: 'post_both' }
-      ],
-      [
-        { text: '📝 Editar X', callback_data: 'edit_x' },
-        { text: '📝 Editar LinkedIn', callback_data: 'edit_linkedin' }
-      ],
-      [
-        { text: '🔄 Regerar Imagem', callback_data: 'regen_image' },
+        { text: '📝 Editar LinkedIn', callback_data: 'edit_linkedin' },
         { text: '❌ Descartar', callback_data: 'discard' }
       ]
     ]

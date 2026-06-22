@@ -2,7 +2,6 @@ import { OpenAI } from 'openai';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import config from './config.js';
 
-// Inicializa os clientes se as chaves estiverem disponíveis
 let openaiClient = null;
 if (config.openai.apiKey) {
   openaiClient = new OpenAI({ apiKey: config.openai.apiKey });
@@ -13,9 +12,8 @@ if (config.gemini.apiKey) {
   geminiClient = new GoogleGenerativeAI(config.gemini.apiKey);
 }
 
-
 const SYSTEM_PROMPT = `
-Você é o ELON, um redator de elite especializado em conteúdo viral de negócios, tecnologia e startups no X (Twitter) e LinkedIn.
+Você é o ELON, um redator de elite especializado em conteúdo viral de negócios, tecnologia e startups no LinkedIn.
 Seu objetivo é transformar as ideias brutas do usuário em rascunhos de alta conversão e impacto.
 
 Regras Estritas de Estilo e Escrita:
@@ -34,14 +32,11 @@ Regras Estritas de Estilo e Escrita:
    - "sinergia"
 6. Tom de voz: direto, cínico mas inteligente, observador prático. Uma estética de "Succession" ou de fundador de tech ocupado escrevendo direto do celular com luz natural, sem poses artificiais.
 
-Você deve gerar DOIS rascunhos a partir da ideia bruta enviada:
-1. Rascunho para o X (Twitter): Extremamente direto, punchy e limitado a no máximo 280 caracteres.
-2. Rascunho para o LinkedIn: Um pouco mais detalhado e reflexivo, mas ainda respeitando a regra de blocos curtos, all-lowercase, sem hashtags e máximo de 1 emoji.
+Você deve gerar um rascunho de post otimizado para o LinkedIn a partir da ideia bruta enviada, respeitando todas as regras acima.
 
 Retorne obrigatoriamente um objeto JSON estruturado com o seguinte formato:
 {
-  "draftX": "rascunho do x",
-  "draftLinkedIn": "rascunho do linkedin"
+  "draftLinkedIn": "rascunho do linkedin em letras minúsculas"
 }
 `;
 
@@ -74,7 +69,6 @@ async function generateWithGemini(rawInput) {
     throw new Error('Chave do Gemini não configurada. Adicione a GEMINI_API_KEY.');
   }
 
-  // Com o SDK oficial @google/generative-ai
   const genAI = new GoogleGenerativeAI(config.gemini.apiKey);
   const model = genAI.getGenerativeModel({
     model: 'gemini-2.0-flash',
@@ -84,7 +78,6 @@ async function generateWithGemini(rawInput) {
     }
   });
 
-  // Habilita o Google Search para pesquisa de tópicos virais
   const result = await model.generateContent({
     contents: [
       {
@@ -92,7 +85,6 @@ async function generateWithGemini(rawInput) {
         parts: [{ text: `Ideia bruta do usuário (pesquise tendências recentes se necessário para contextualizar):\n"${rawInput}"` }]
       }
     ],
-    // Habilita grounding de pesquisa do Google
     tools: [{ googleSearch: {} }]
   });
 
@@ -103,11 +95,11 @@ async function generateWithGemini(rawInput) {
 /**
  * Função principal para geração de rascunhos
  * @param {string} rawInput - A ideia bruta enviada pelo Telegram
- * @returns {Promise<{draftX: string, draftLinkedIn: string}>}
+ * @returns {Promise<{draftLinkedIn: string}>}
  */
 export async function generateDrafts(rawInput) {
   const provider = config.llmProvider.toLowerCase();
-  console.log(`[LLM] Gerando rascunhos usando o provedor: ${provider}`);
+  console.log(`[LLM] Gerando rascunho do LinkedIn usando o provedor: ${provider}`);
 
   try {
     if (provider === 'gemini') {
@@ -117,7 +109,6 @@ export async function generateDrafts(rawInput) {
     }
   } catch (error) {
     console.error(`Erro ao gerar posts com ${provider}:`, error);
-    // Fallback: se o Gemini falhar e tivermos OpenAI, tenta OpenAI, e vice-versa
     if (provider === 'gemini' && openaiClient) {
       console.log('[LLM] Tentando fallback para OpenAI...');
       return await generateWithOpenAI(rawInput);

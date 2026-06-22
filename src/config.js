@@ -25,13 +25,6 @@ const config = {
   linkedin: {
     accessToken: process.env.LINKEDIN_ACCESS_TOKEN,
     personUrn: process.env.LINKEDIN_PERSON_URN
-  },
-  twitter: {
-    consumerKey: process.env.TWITTER_CONSUMER_KEY,
-    consumerSecret: process.env.TWITTER_CONSUMER_SECRET,
-    accessToken: process.env.TWITTER_ACCESS_TOKEN,
-    accessTokenSecret: process.env.TWITTER_ACCESS_TOKEN_SECRET,
-    bearerToken: process.env.TWITTER_BEARER_TOKEN
   }
 };
 
@@ -40,13 +33,16 @@ export function validateConfig() {
   const missing = [];
 
   if (!config.telegram.token) missing.push('TELEGRAM_BOT_TOKEN');
-  if (!config.openai.apiKey) missing.push('OPENAI_API_KEY');
-
-  if (config.llmProvider === 'gemini' && !config.gemini.apiKey) {
-    missing.push('GEMINI_API_KEY (necessário quando TEXT_LLM_PROVIDER=gemini)');
+  
+  if (config.llmProvider === 'gemini') {
+    if (!config.gemini.apiKey) missing.push('GEMINI_API_KEY');
+  } else {
+    if (!config.openai.apiKey) missing.push('OPENAI_API_KEY');
   }
 
-  // Notifica no console se alguma chave crítica estiver faltando
+  if (!config.linkedin.accessToken) missing.push('LINKEDIN_ACCESS_TOKEN');
+  if (!config.linkedin.personUrn) missing.push('LINKEDIN_PERSON_URN');
+
   if (missing.length > 0) {
     console.warn(`[AVISO] Variáveis de ambiente faltando: ${missing.join(', ')}`);
     console.warn('O sistema pode apresentar falhas ao executar determinadas funções.');
