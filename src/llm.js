@@ -71,7 +71,7 @@ async function generateWithGemini(rawInput) {
 
   const genAI = new GoogleGenerativeAI(config.gemini.apiKey);
   const model = genAI.getGenerativeModel({
-    model: 'gemini-flash-latest',
+    model: 'gemini-2.5-flash',
     systemInstruction: SYSTEM_PROMPT,
     generationConfig: {
       responseMimeType: 'application/json'
@@ -128,10 +128,6 @@ export async function generateDrafts(rawInput) {
     }
   } catch (error) {
     console.error(`Erro ao gerar posts com ${provider}:`, error);
-    if (provider === 'gemini' && openaiClient) {
-      console.log('[LLM] Tentando fallback para OpenAI...');
-      return await generateWithOpenAI(rawInput);
-    }
     throw error;
   }
 }
